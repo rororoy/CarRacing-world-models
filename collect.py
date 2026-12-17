@@ -63,16 +63,9 @@ def record_episode(seed, rng):
 
 if __name__ == "__main__":
     DATA_DIR.mkdir(exist_ok=True)
-    rng = np.random.default_rng(0)       # a fixed seed makes the recordings repeatable
-    for seed in range(3):                 # start with 3 games; later 300
+    rng = np.random.default_rng(0) # a fixed seed makes the recordings repeatable
+    for seed in range(500): # start with 3 games; later 300
         frames, actions = record_episode(seed, rng)
         np.savez_compressed(DATA_DIR / f"ep_{seed:03d}.npz",
                             frames=frames, actions=actions, seed=seed)
         print(f"game {seed}: frames {frames.shape}, actions {actions.shape}")
-
-        for i, n in enumerate([0, 25, 50, 75, 100, 125]):
-            plt.subplot(1, 6, i + 1);
-            plt.imshow(frames[n]);
-            plt.title(f"step {n}");
-            plt.axis("off")
-        plt.show()
