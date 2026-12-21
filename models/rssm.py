@@ -71,9 +71,8 @@ class RSSM(nn.Module):
     # ------------------------------------------------------------------ one step
     def split_stats(self, x):
         """x (B, 2 * Z_SIZE) from the prior or posterior -> mean (B, Z_SIZE), spread (B, Z_SIZE)"""
-        # TODO 5: cut x into two halves. The first half is the mean as it is.
-        #         The second half goes through softplus (always positive), plus MIN_SPREAD.
-        pass
+        mean, raw_spread = torch.split(x, Z_SIZE, dim=-1)
+        return mean, F.softplus(raw_spread) + MIN_SPREAD
 
     def step(self, h, z, action, embed=None):
         """One step forward.
@@ -82,14 +81,18 @@ class RSSM(nn.Module):
         embed (B, EMBED) or None: this frame, encoded. None means imagining (no frame).
         Returns: new h, new z, (prior mean, prior spread), (post mean, post spread) or None
         """
-        # TODO 6: 1. GRU: join previous z and the action, run action_in and ReLU,
-        #            then the GRU with the previous h -> new h
-        #         2. prior: from the new h -> prior mean, spread (use split_stats)
-        #         3. if embed is None: sample z from the prior, there is no posterior
-        #            else: posterior from new h joined with embed -> mean, spread,
-        #                  and sample z from the posterior
-        #         sampling: mean + spread * noise, where the noise has the same shape as the mean
-        pass
+        z_and_action = torch.cat((z, action), dim=-1)
+        gru_in = F.relu(self.action_in(z_and_action))
+        h_new = self.gru(gru_in, h)
+        prior_mean, prior_spread = self.split_stats(self.prior(h_new))
+        if embed is None:
+            z_new = prior_mean + prior_spread * torch.randn_like(prior_mean) # reparam trick: z=m+s*epsilon
+            post = None
+        else:
+            posterior_mean, posterior_spread = self.split_stats(self.posterior(torch.cat((h_new, embed), dim=-1)))
+            z_new = posterior_mean + posterior_spread * torch.randn_like(posterior_mean)
+            post = (posterior_mean, posterior_spread)
+        return h_new, z_new, (prior_mean, prior_spread), post
 
     # ------------------------------------------------------------------ many steps
     def observe(self, frames, actions):
