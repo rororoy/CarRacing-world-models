@@ -103,13 +103,27 @@ class RSSM(nn.Module):
             "h" (B, T, H_SIZE), "z" (B, T, Z_SIZE),
             "prior_mean", "prior_spread", "post_mean", "post_spread" (B, T, Z_SIZE)
         """
-        # TODO 7: encode all frames once, before the loop.
-        #         Start h and z at zeros (on the same device as frames).
-        #         Loop over t: the action into step t is actions[:, t-1], or zeros when t == 0.
-        #         Call step with this frame's embed, keep everything it returns in lists,
-        #         carry the new h and z into the next pass.
-        #         After the loop, stack each list along dim=1 and return them in a dict.
-        pass
+        encoded_frames = self.encode(frames)
+        h = torch.zeros(frames.size(0), H_SIZE).to(encoded_frames.device)
+        z = torch.zeros(frames.size(0), Z_SIZE).to(encoded_frames.device)
+
+        lists = {"h": [], "z": [], "prior_mean": [], "prior_spread": [], "post_mean": [], "post_spread": []}
+        for t in range(frames.size(1)):
+            if t == 0:
+                current_action = torch.zeros_like(actions[:, 0])
+            else:
+                current_action = actions[:,t-1]
+
+            h, z, (prior_mean, prior_spread), (post_mean, post_spread) = self.step(h, z, current_action, encoded_frames[:, t])
+            lists["h"].append(h)
+            lists["z"].append(z)
+            lists["prior_mean"].append(prior_mean)
+            lists["prior_spread"].append(prior_spread)
+            lists["post_mean"].append(post_mean)
+            lists["post_spread"].append(post_spread)
+
+        return {key: torch.stack(values, dim=1) for key, values in lists.items()}
+
 
     def imagine(self, h, z, actions):
         """Imagine without frames: z comes from the prior at every step.
@@ -117,20 +131,22 @@ class RSSM(nn.Module):
         actions (B, K, 3): actions[:, k] leads to the k-th imagined frame
         Returns: hs (B, K, H_SIZE), zs (B, K, Z_SIZE)
         """
-        # TODO 8: loop over the K actions, call step with no embed,
-        #         keep each new h and z, carry them forward, stack along dim=1
-        pass
+        hs, zs = [], []
+        for k in range(actions.size(1)):
+            h, z, _, _ = self.step(h, z, actions[:, k])
+            hs.append(h)
+            zs.append(z)
+        return torch.stack(hs, dim=1), torch.stack(zs, dim=1)
 
 
 def rssm_loss(pictures, frames, out):
     """pictures, frames (B, T, 3, 64, 64); out: the dict from observe.
     Returns total loss, reconstruction part, KL part (three one-number tensors)."""
-    # TODO 9: reconstruction: squared error, summed over the picture dims (2, 3, 4), then averaged
-    #         KL: Normal(post mean, post spread) vs Normal(prior mean, prior spread),
-    #             kl_divergence gives (B, T, Z_SIZE); sum over the last dim,
-    #             apply the floor (clamp with min=FREE_NATS), then average
-    #         total = reconstruction + KL
-    pass
+    reconstruction = ((pictures-frames) ** 2).sum(dim=(2, 3, 4)).mean() # (B,T,3,64,64) -> (B,T)
+    d_prior = Normal(out["prior_mean"], out["prior_spread"])
+    d_post = Normal(out["post_mean"], out["post_spread"])
+    kl_loss = kl_divergence(d_post, d_prior).sum(dim=-1).clamp(min=FREE_NATS).mean()
+    return reconstruction+kl_loss, reconstruction, kl_loss
 
 
 if __name__ == "__main__":
@@ -146,16 +162,16 @@ if __name__ == "__main__":
     print("pictures", tuple(pictures.shape), "should be (2, 32, 3, 64, 64)")
 
     # test 2 (after TODOs 4-7): watch a whole window
-    # out = model.observe(frames, actions)
-    # for k, v in out.items():
-    #     print(k, tuple(v.shape))
+    out = model.observe(frames, actions)
+    for k, v in out.items():
+        print(k, tuple(v.shape))
 
     # test 3 (after TODO 8): watch 5, imagine 50
-    # out = model.observe(frames[:, :5], actions[:, :5])
-    # hs, zs = model.imagine(out["h"][:, -1], out["z"][:, -1], torch.rand(2, 50, 3))
-    # print("imagined", tuple(hs.shape), tuple(zs.shape), "should be (2, 50, 200) (2, 50, 30)")
+    out = model.observe(frames[:, :5], actions[:, :5])
+    hs, zs = model.imagine(out["h"][:, -1], out["z"][:, -1], torch.rand(2, 50, 3))
+    print("imagined", tuple(hs.shape), tuple(zs.shape), "should be (2, 50, 200) (2, 50, 30)")
 
     # test 4 (after TODO 9): the loss
-    # out = model.observe(frames, actions)
-    # total, recon, kl = rssm_loss(model.decode(out["h"], out["z"]), frames, out)
-    # print(f"total {total.item():.1f} = reconstruction {recon.item():.1f} + KL {kl.item():.2f}")
+    out = model.observe(frames, actions)
+    total, recon, kl = rssm_loss(model.decode(out["h"], out["z"]), frames, out)
+    print(f"total {total.item():.1f} = reconstruction {recon.item():.1f} + KL {kl.item():.2f}")
