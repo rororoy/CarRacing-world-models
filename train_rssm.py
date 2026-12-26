@@ -9,7 +9,7 @@ from dataset import split_files, GameSequences
 from models.rssm import RSSM, rssm_loss
 
 # ---- settings ----
-QUICK_TEST = True # True: 5 games, 1 epoch, to check the loss drops. False: the real run.
+QUICK_TEST = False # True: 5 games, 1 epoch, to check the loss drops. False: the real run.
 EPOCHS = 5
 BATCH_SIZE = 16
 LR = 1e-3 # learning rate: how big each nudge to the weights is

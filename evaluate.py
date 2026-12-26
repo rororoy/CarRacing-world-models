@@ -8,12 +8,12 @@ from pathlib import Path
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
-from pyparsing import results
 from skimage.metrics import structural_similarity
 from torch.utils.data import DataLoader
 
 from dataset import split_files, GameSequences
 from models.convlstm import ConvLSTMModel
+from models.rssm import RSSM
 
 # ---- settings ----
 CONTEXT = 5           # real frames the model watches
@@ -21,14 +21,24 @@ HORIZON = 50          # frames it imagines
 SEQ_LEN = CONTEXT + HORIZON
 STRIDE = 100          # a new segment every 100 frames: 9 per game, 450 in all
 BATCH_SIZE = 16
-RUN_DIR = Path("runs/convlstm")
+RUN_DIR_A = Path("runs/convlstm")
+RUN_DIR_B = Path("runs/rssm")
+OUT_DIR = Path("runs/exp1")
 STRIP_STEPS = [1, 5, 10, 20, 30, 50]   # which imagined steps to show in the picture strip
 
 
 def load_model_a(device):
     """A fresh ConvLSTMModel with the trained weights poured in, ready for testing."""
     model = ConvLSTMModel()
-    model.load_state_dict(torch.load(RUN_DIR / "model.pt", map_location=device))
+    model.load_state_dict(torch.load(RUN_DIR_A / "model.pt", map_location=device))
+    model.to(device)
+    model.eval()
+    return model
+
+def load_model_b(device):
+    """A fresh RSSM with the trained weights poured in, ready for testing."""
+    model = RSSM()
+    model.load_state_dict(torch.load(RUN_DIR_B / "model.pt", map_location=device))
     model.to(device)
     model.eval()
     return model
@@ -39,6 +49,14 @@ def imagine_a(model, frames, actions):
     frames (B, 55, 3, 64, 64), actions (B, 55, 3)  ->  imagined (B, 50, 3, 64, 64)"""
     prediction = model(frames, actions, n_context=CONTEXT)
     return prediction[:,CONTEXT-1:]
+
+def imagine_b(model, frames, actions):
+    """Model B watches CONTEXT real frames, then imagines HORIZON frames.
+    frames (B, 55, 3, 64, 64), actions (B, 55, 3)  ->  imagined (B, 50, 3, 64, 64)"""
+    out = model.observe(frames[:, :CONTEXT], actions[:, :CONTEXT])
+    hs, zs = model.imagine(out["h"][:,-1], out["z"][:,-1], actions[:, CONTEXT-1:CONTEXT+HORIZON-1]) # a4 leads to f5
+    pred_frames = model.decode(hs, zs)
+    return pred_frames
 
 
 def copy_last(frames):
@@ -85,19 +103,20 @@ def plot_curves(results, path):
     plt.close(fig)
 
 
-def save_strip(real, imagined, path):
-    """One segment: real frames in the top row, imagined ones below, at STRIP_STEPS.
-    real, imagined: (50, 3, 64, 64) for a single segment"""
-    fig, axes = plt.subplots(2, len(STRIP_STEPS), figsize=(2 * len(STRIP_STEPS), 4.4))
-    for col, s in enumerate(STRIP_STEPS):
-        for row, frames in enumerate([real, imagined]):
+def save_strip(rows, path):
+    """One segment as pictures, one row per entry in rows, at STRIP_STEPS.
+    rows: a dictionary {label: frames}, each frames (50, 3, 64, 64) for the same segment"""
+    n_rows, n_cols = len(rows), len(STRIP_STEPS)
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(2 * n_cols, 2.2 * n_rows))
+    for row, (label, frames) in enumerate(rows.items()):
+        for col, s in enumerate(STRIP_STEPS):
             picture = frames[s - 1].permute(1, 2, 0).numpy()   # (3, 64, 64) -> (64, 64, 3)
             axes[row, col].imshow(picture.clip(0, 1))
             axes[row, col].set_xticks([])
             axes[row, col].set_yticks([])
-        axes[0, col].set_title(f"step {s}")
-    axes[0, 0].set_ylabel("real", fontsize=12)
-    axes[1, 0].set_ylabel("imagined", fontsize=12)
+            if row == 0:
+                axes[row, col].set_title(f"step {s}")
+        axes[row, 0].set_ylabel(label, fontsize=12)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -107,30 +126,43 @@ def main():
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     _, test_files = split_files()
 
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    torch.manual_seed(0)
+
     ds_test = GameSequences(test_files, seq_len=SEQ_LEN, stride=STRIDE)
     loader = DataLoader(ds_test, batch_size=BATCH_SIZE, shuffle=False, drop_last=False)
-    model = load_model_a(device)
+    model_a = load_model_a(device)
+    model_b = load_model_b(device)
 
     # for each method, one list per metric; every batch adds a (B, 50) array to each list
-    results = {name: {"mse": [], "psnr": [], "ssim": []} for name in ["Model A", "copy last frame"]}
+    results = {name: {"mse": [], "psnr": [], "ssim": []} for name in ["Model A", "copy last frame", "Model B"]}
     strip_real = None
-    strip_imagined = None
+    strip_a= None
+    strip_b = None
     with torch.no_grad():
         for frames, actions in loader:
             frames = frames.to(device)
             actions = actions.to(device)
             target = frames[:,CONTEXT:]
-            imagined = imagine_a(model, frames, actions)
+            imagined_a = imagine_a(model_a, frames, actions)
+            imagined_b = imagine_b(model_b, frames, actions)
             baseline = copy_last(frames) # last watched frame
 
             if strip_real is None:
                 strip_real = target[0].cpu()
-                strip_imagined = imagined[0].cpu()
+                strip_a = imagined_a[0].cpu()
+                strip_b = imagined_b[0].cpu()
 
-            mse,psnr,ssim = frame_metrics(imagined, target)
+            mse,psnr,ssim = frame_metrics(imagined_a, target)
             results["Model A"]["mse"].append(mse)
             results["Model A"]["psnr"].append(psnr)
             results["Model A"]["ssim"].append(ssim)
+
+            mse,psnr,ssim = frame_metrics(imagined_b, target)
+            results["Model B"]["mse"].append(mse)
+            results["Model B"]["psnr"].append(psnr)
+            results["Model B"]["ssim"].append(ssim)
 
             mse,psnr,ssim = frame_metrics(baseline, target)
             results["copy last frame"]["mse"].append(mse)
@@ -152,10 +184,10 @@ def main():
         for result in curves[name]:
             arrays[f"{name}_{result}"] = curves[name][result]
 
-    np.savez(RUN_DIR / "exp1.npz", **arrays)
+    np.savez(OUT_DIR / "exp1.npz", **arrays)
 
-    plot_curves(curves, RUN_DIR / "exp1_curves.png")
-    save_strip(strip_real, strip_imagined, RUN_DIR / "exp1_strip.png")
+    plot_curves(curves, OUT_DIR / "exp1_curves.png")
+    save_strip({"real": strip_real, "Model A": strip_a, "Model B": strip_b}, OUT_DIR / "exp1_strip.png")
 
 
 if __name__ == "__main__":
