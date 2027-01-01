@@ -14,7 +14,7 @@ from collect import SIZE, steer_towards_track
 from evaluate import CONTEXT, SEQ_LEN
 
 # ---- settings ----
-QUICK_TEST = True # True: 2 tracks, to check it works. False: all 50.
+QUICK_TEST = False # True: 2 tracks, to check it works. False: all 50.
 TEST_SEEDS = range(450, 500) # the 50 tracks neither model was trained on
 ACTIONS = {
     "left":     [-0.5, 0.0, 0.0],
